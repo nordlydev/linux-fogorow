@@ -1,5 +1,6 @@
-Linux kernel
-============
+> [!WARNING]
+> This project is NOT made by Linus Torvalds nor Motorola Mobility LLC, it's a custom project to port Linux 5.15 to Moto G24/G24 Power devices, use the 5.15 branch, and not the master branch.
+# Linux kernel
 
 The Linux kernel is the core of any Linux operating system. It manages hardware,
 system resources, and provides the fundamental services for all other software.
