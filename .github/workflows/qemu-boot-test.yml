@@ -41,8 +41,13 @@ jobs:
 
       - name: Install build and test dependencies
         run: |
+          sudo dpkg --add-architecture arm64
           sudo apt-get update
-          sudo apt-get install -y             bc             bison             build-essential             busybox-static             cpio             flex             gcc-aarch64-linux-gnu             libssl-dev             libelf-dev             qemu-system-arm             rsync             python3             device-tree-compiler
+          sudo apt-get install -y \
+            bc bison build-essential cpio flex \
+            gcc-aarch64-linux-gnu libssl-dev libelf-dev \
+            qemu-system-arm rsync python3 device-tree-compiler \
+            busybox-static:arm64
 
       - name: Configure generic ARM64 kernel for QEMU virt
         run: |
@@ -71,12 +76,14 @@ jobs:
           test -s arch/arm64/boot/Image
           file arch/arm64/boot/Image
 
-      - name: Create minimal test initramfs
+      - name: Create minimal ARM64 test initramfs
         run: |
           set -eux
           ROOT="$PWD/initramfs-root"
           mkdir -p "$ROOT"/{bin,dev,proc,sys}
-          cp /bin/busybox "$ROOT/bin/busybox"
+          BUSYBOX="$(dpkg -L busybox-static:arm64 | grep '/busybox$' | head -n1)"
+          test -n "$BUSYBOX"
+          install -m 0755 "$BUSYBOX" "$ROOT/bin/busybox"
           ln -s busybox "$ROOT/bin/sh"
 
           cat > "$ROOT/init" <<'EOF'
@@ -95,7 +102,18 @@ jobs:
       - name: Boot kernel in ARM64 QEMU virtual machine
         run: |
           set -o pipefail
-          timeout 90s qemu-system-aarch64             -machine virt             -cpu cortex-a57             -m 1024             -nographic             -monitor none             -serial stdio             -no-reboot             -kernel arch/arm64/boot/Image             -initrd initramfs.cpio.gz             -append "console=ttyAMA0 rdinit=/init panic=-1"             2>&1 | tee qemu-boot.log
+          timeout 90s qemu-system-aarch64 \
+            -machine virt \
+            -cpu cortex-a57 \
+            -m 1024 \
+            -nographic \
+            -monitor none \
+            -serial stdio \
+            -no-reboot \
+            -kernel arch/arm64/boot/Image \
+            -initrd initramfs.cpio.gz \
+            -append "console=ttyAMA0 rdinit=/init panic=-1" \
+            2>&1 | tee qemu-boot.log
 
           grep -q "NORDLY_QEMU_BOOT_OK" qemu-boot.log
 
