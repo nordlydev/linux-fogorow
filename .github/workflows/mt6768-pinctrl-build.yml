@@ -1,0 +1,36 @@
+name: MT6768 pinctrl compile test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["5.15"]
+    paths:
+      - "drivers/pinctrl/mediatek/**"
+      - "include/dt-bindings/pinctrl/mt6768-pinfunc.h"
+      - ".github/workflows/mt6768-pinctrl-build.yml"
+
+jobs:
+  build-mt6768-pinctrl:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Linux 5.15
+        uses: actions/checkout@v4
+
+      - name: Install ARM64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev             gcc-aarch64-linux-gnu make
+
+      - name: Configure MT6768 pinctrl
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          scripts/config --enable OF
+          scripts/config --enable GPIOLIB
+          scripts/config --module PINCTRL_MT6768
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -E 'CONFIG_(PINCTRL_MT6768|PINCTRL_MTK_PARIS|PINCTRL_MTK_V2|EINT_MTK)=' .config
+
+      - name: Compile MT6768 pinctrl object
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            drivers/pinctrl/mediatek/pinctrl-mt6768.o V=1
