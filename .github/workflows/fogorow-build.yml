@@ -1,0 +1,129 @@
+name: fogorow kernel (5.15 + Motorola)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["5.15"]
+    paths:
+      - "patches/**"
+      - "scripts/fogorow/**"
+      - ".github/workflows/fogorow-build.yml"
+
+env:
+  MOTO_REPO: https://github.com/MotorolaMobilityLLC/kernel-mtk.git
+  MOTO_BRANCH: android-14-release-UTA34.82-97
+  FIRMWARE_URL: https://mirrors.lolinet.com/firmware/lenomola/2024/fogorow/official/TELEU/XT2425-4_FOGOROW_RETEU_14_UTAS34.82-97-1_82-97-1_release-keys-cid50.zip
+  ARCH: arm64
+  LLVM: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio kmod lz4 \
+            clang lld llvm device-tree-compiler unzip python3
+
+      - name: Fetch Motorola source
+        run: |
+          git clone --depth 1 -b "$MOTO_BRANCH" "$MOTO_REPO" ../moto
+          mkdir -p out
+          git -C ../moto log -1 --format='%H %s' | tee out/motorola-commit.txt
+
+      - name: Import Motorola components
+        run: python3 scripts/fogorow/import-motorola.py ../moto . out/import-report.txt
+
+      - name: Apply patches/
+        run: |
+          shopt -s nullglob
+          : > out/patches.log
+          for p in patches/*.patch; do
+            echo "== $p" | tee -a out/patches.log
+            git apply --whitespace=nowarn -v "$p" 2>&1 | tee -a out/patches.log
+          done
+
+      - name: Configure (Motorola GKI base + p325a)
+        run: |
+          CFG=arch/arm64/configs
+          BASE=$CFG/gki_defconfig; [ -f "$BASE" ] || BASE=$CFG/defconfig
+          echo "base config: $BASE"
+          scripts/kconfig/merge_config.sh -m -O out "$BASE" $CFG/p325a_defconfig 2>&1 | tee out/config.log
+          make O=out olddefconfig
+          scripts/config --file out/.config -d WERROR -d LTO_CLANG_FULL -d LTO_CLANG_THIN \
+            -e LTO_NONE -d CFI_CLANG -d MODULE_SIG_FORCE -d TRIM_UNUSED_KSYMS
+          make O=out olddefconfig
+          grep -E '^CONFIG_[A-Za-z0-9_]+=(y|m)' $CFG/p325a_defconfig | while IFS== read -r k v; do
+            grep -q "^$k=" out/.config || echo "$k=$v"
+          done > out/config-dropped.txt
+          echo "p325a options that 5.15 did not keep: $(wc -l < out/config-dropped.txt)"
+          cp out/.config out/kernel.config
+
+      - name: Build kernel, DTBs and modules
+        run: |
+          set +e
+          make O=out -k -j"$(nproc)" KCFLAGS=-Wno-error Image Image.gz modules 2>&1 | tee out/build.log
+          rc=${PIPESTATUS[0]}
+          make O=out -k mediatek/mt6768.dtb mediatek/p325a.dtbo 2>&1 | tee out/dtbs.log
+          drc=${PIPESTATUS[0]}
+          grep -nE ' error:|Error [0-9]+|undefined reference|ERROR: modpost' out/build.log out/dtbs.log > out/errors.txt
+          echo "### Build: kernel rc=$rc, dtbs rc=$drc, $(grep -c ' error:' out/build.log) compiler errors" >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -eq 0 ] && [ "$drc" -eq 0 ]
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ github.run_number }}
+          path: |
+            out/build.log
+            out/dtbs.log
+            out/errors.txt
+            out/import-report.txt
+            out/patches.log
+            out/config.log
+            out/config-dropped.txt
+            out/kernel.config
+            out/motorola-commit.txt
+          if-no-files-found: warn
+
+      - name: Cache stock firmware images
+        uses: actions/cache@v4
+        with:
+          path: fw
+          key: fogorow-fw-UTAS34.82-97-1-cid50
+
+      - name: Extract stock boot images
+        run: |
+          mkdir -p fw
+          if [ ! -f fw/boot.img ]; then
+            curl -fL --retry 3 -o fw.zip "$FIRMWARE_URL"
+            unzip -o -j fw.zip boot.img vendor_boot.img dtbo.img vbmeta.img -d fw || true
+            rm -f fw.zip
+          fi
+          ls -l fw
+          test -f fw/boot.img && test -f fw/vendor_boot.img
+
+      - name: Pack boot.img, vendor_boot.img, dtbo.img and tarball
+        run: bash scripts/fogorow/pack.sh
+
+      - name: Upload flashable images
+        uses: actions/upload-artifact@v4
+        with:
+          name: fogorow-5.15-${{ github.run_number }}
+          path: dist/
